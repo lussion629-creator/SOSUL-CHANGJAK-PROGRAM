@@ -12,7 +12,7 @@ import * as S from './store.js';
 import { app, saveSettings, openChapter, saveNow, renderBinder } from './app.js';
 import { $, h, toast, toastAction, dialog, symRails } from './ui.js';
 import { scheduleRail } from './annotate.js';
-import { applyPageView, isPageView } from './pageview.js';
+import { applyPageView, isPageView, PV_PROOF_RAIL_MIN } from './pageview.js';
 import { askJSON, aiLabel, aiMissing, showAiSettings } from './ai.js';
 
 // ---------- 규칙 ----------
@@ -777,7 +777,7 @@ function drawProofRail() {
   const list = [...issues, ...done].sort((a, b) => a.from - b.from);
   const annoRail = body.classList.contains('has-anno-rail');
   const right = annoRail && body.classList.contains('anno-left');
-  const need = annoRail ? 1120 : 860;
+  const need = annoRail || isPageView() ? PV_PROOF_RAIL_MIN : 860; // 쪽 보기는 종이를 줄이지 않을 만큼 넓을 때만
   const on = list.length > 0 && !body.classList.contains('focus') && !body.classList.contains('revising') && scroll.clientWidth >= need;
   const was = body.classList.contains('has-proof-rail') + (body.classList.contains('proof-right') ? 2 : 0);
   body.classList.toggle('has-proof-rail', on);

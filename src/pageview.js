@@ -66,9 +66,12 @@ function crossGap(view, dir, extend) {
 }
 
 // 교정 여백(교정 모드)·주석 여백이 생길 수 있으면 그 폭 (ui.js symRails와 같은 기준: 넓으면 양쪽 대칭)
+// 쪽 보기에서 교정 여백 카드를 두는 최소 폭: 양쪽 여백(536px)을 빼고도 종이가 제 크기쯤은 되어야 한다.
+// 이보다 좁으면(창을 반으로 나눈 화면 등) 카드 대신 밑줄과 맞춤법 검사 목록만 쓰고 종이를 크게 둔다
+export const PV_PROOF_RAIL_MIN = 1120;
 function railReserve(w) {
   // 교정 여백은 글을 쓰는 동안 수시로 생겼다 없어지므로 교정 모드면 늘 자리를 둔다. 주석 여백은 주석이 있을 때만(자주 바뀌지 않음)
-  const proof = app.settings.proof !== false && app.settings.proofRail !== false;
+  const proof = app.settings.proof !== false && app.settings.proofRail !== false && w >= PV_PROOF_RAIL_MIN;
   const anno = document.body.classList.contains('has-anno-rail');
   if (!proof && !anno) return 0;
   // 쪽 보기에서는 종이를 가운데 두려고 여백이 생길 수 있으면 늘 양쪽에 같은 폭을 비워 둔다 (ui.js symRails)

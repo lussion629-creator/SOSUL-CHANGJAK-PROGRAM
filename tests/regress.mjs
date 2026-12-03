@@ -864,6 +864,35 @@ await test('왼쪽 목록: 원고·자료·기록·보관함 옆 « 단추로 �
   await ctx.close();
 });
 
+await test('창 반으로: 왼쪽 목록을 접은 채 창을 좁혀도 쪽 보기 종이가 창 폭에 맞춰 보이고, 반쪽 화면에서는 교정 카드가 종이를 줄이지 않는다', async () => {
+  const { ctx, page } = await boot({ pageView: true, proof: true, sidebarHidden: true });
+  await page.setViewportSize({ width: 1920, height: 900 });
+  const para = '<p>그는 천천히 걸었다. 비가 오는 거리에는 아무도 없었다. 내가 할께.</p>';
+  await mkProject(page, [{ title: 'A', html: para.repeat(120) }]);
+  await page.waitForTimeout(800);
+  const geo = () => page.evaluate(() => {
+    const r = (s) => document.querySelector(s).getBoundingClientRect();
+    return { ws: Math.round(r('#workspace').width), ps: Math.round(r('#paperScroll').width), sheet: Math.round(r('.sheet').width), sheetL: Math.round(r('.sheet').left), rail: document.body.classList.contains('has-proof-rail'), sb: document.body.classList.contains('sb-hidden') };
+  });
+  let g = await geo();
+  assert(g.sb && g.rail && g.sheet > 500, '넓은 창: ' + JSON.stringify(g));
+  // 1920 모니터 반쪽 (교정 카드 없이 종이를 크게)
+  await page.setViewportSize({ width: 960, height: 900 }); await page.waitForTimeout(700);
+  g = await geo();
+  assert(g.ws === 960 && !g.rail && g.sheet > 700, '반쪽 960: ' + JSON.stringify(g));
+  // 배율 125~150% 노트북의 반쪽 (휴대폰처럼 좁은 배치)
+  for (const w of [800, 640]) {
+    await page.setViewportSize({ width: w, height: 900 }); await page.waitForTimeout(700);
+    g = await geo();
+    assert(g.ws === w && g.ps === w && g.sheet >= Math.min(w - 40, 700) && g.sheetL >= 0 && g.sheetL + g.sheet <= w, `좁은 창 ${w}: ` + JSON.stringify(g));
+  }
+  // 다시 넓히면 교정 카드가 돌아온다
+  await page.setViewportSize({ width: 1600, height: 900 }); await page.waitForTimeout(900);
+  g = await geo();
+  assert(g.rail && g.ws === 1600, '다시 넓게: ' + JSON.stringify(g));
+  await ctx.close();
+});
+
 await test('F07 대화상자 결과는 확인·취소·프로그램 닫기·바뀜 어느 길이든 한 번만 정해진다', async () => {
   const { ctx, page } = await boot();
   const r = await run(page, `
