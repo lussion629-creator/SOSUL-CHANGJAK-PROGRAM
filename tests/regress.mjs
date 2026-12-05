@@ -821,6 +821,35 @@ await test('PDF: 어두운 화면이어도 종이와 여백이 모두 흰색이�
   await ctx.close();
 });
 
+await test('PDF: 자간을 좁히고 양쪽 맞춤해도 줄 끝 글자(‘그제야’의 ‘야’, 마침표)가 본문 칸 끝에서 잘리지 않는다', async () => {
+  const { ctx, page } = await boot();
+  const para = '카페 문을 열고 들어갔습니다. 점장은 카운터 안에서 TV를 보고 있었습니다. 손님이 오는지도 몰랐습니다. 두어 번 부르자 그제야 느릿느릿하게 주문을 받았습니다. 에스프레소 두 잔을 주문했습니다. 자리에 앉지 않고 서서 점장이 커피를 내리는 모습을 지켜보았습니다. 어차피 기다려야 한다면 점장 앞에서 기다리는 편이 나았습니다.';
+  await mkProject(page, [{ title: 'A', html: `<p>${para}</p>`.repeat(6) }]);
+  const L = await run(page, `window.print = () => {}; const F = await import('/src/features.js'); const Y = await import('/src/layout.js'); await F.printBook(); return Y.layoutOf();`);
+  assert(L.spacing < 0 && L.align === 'justify', '기본 쪽 설정이 자간 좁힘·양쪽 맞춤: ' + JSON.stringify({ s: L.spacing, a: L.align }));
+  await page.emulateMedia({ media: 'print' });
+  const buf = await page.pdf({ preferCSSPageSize: true, printBackground: true, pageRanges: '1' });
+  await page.emulateMedia({ media: 'screen' });
+  const { execFileSync } = await import('node:child_process');
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nwclip-'));
+  fs.writeFileSync(path.join(dir, 'a.pdf'), buf);
+  let ppm = null;
+  try { execFileSync('pdftoppm', ['-r', '300', '-gray', '-f', '1', '-l', '1', path.join(dir, 'a.pdf'), path.join(dir, 'p')]); ppm = fs.readdirSync(dir).find((f) => f.endsWith('.pgm')); } catch { /* 없으면 건너뜀 */ }
+  if (ppm) {
+    const b = fs.readFileSync(path.join(dir, ppm));
+    const head = b.toString('latin1', 0, 40).split(/\s+/); const w = +head[1], hh = +head[2];
+    const off = b.length - w * hh;
+    const ink = (x) => { let n = 0; for (let y = 0; y < hh * 0.85; y++) if (b[off + y * w + x] < 128) n++; return n; };
+    // 본문 칸 오른쪽 끝(종이 폭 - 오른쪽 여백). 잘리면 이 선 바로 바깥에 잉크가 하나도 없다
+    const edge = Math.round((L.w - L.mr) / 25.4 * 300);
+    const out = [1, 2, 3, 4].map((d) => ink(edge + d));
+    assert(out.reduce((a, c) => a + c, 0) > 0, `줄 끝 글자가 잘림 (칸 끝 바깥 잉크 ${out}, 안쪽 ${[ink(edge - 2), ink(edge - 1)]})`);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  await ctx.close();
+});
+
 await test('인쇄 / PDF로 저장: 데스크톱 앱은 ‘PDF 파일로 저장’(바로 파일)과 ‘프린터로 인쇄’를 고르게 하고, 웹은 인쇄 창을 연다', async () => {
   const { ctx, page } = await boot();
   await mkProject(page, [{ title: 'A', html: '<p>본문</p>' }], 'Thorn');
@@ -861,6 +890,80 @@ await test('왼쪽 목록: 원고·자료·기록·보관함 옆 « 단추로 �
   // 접기 단추는 탭을 바꾸지 않는다
   await page.click('.tabs [data-tab="notes"]'); await page.click('#sbFold'); await page.click('#sbUnfold');
   assert((await st()).tab === 'notes', '탭 그대로');
+  await ctx.close();
+});
+
+await test('새 장으로 떼어 내기: 고른 문단들을 이 장 바로 뒤 새 장으로 옮기고(빈 문단 없이, 지운 글자로 세지 않음), 알림의 되돌리기로 원래대로', async () => {
+  const { ctx, page } = await boot();
+  const P = ['첫 문단은 그대로 남는다.', '둘째 문단은 새 장으로 간다.', '셋째 문단도 새 장으로 간다.', '넷째 문단은 남는다.', '다섯째 문단도 남는다.'];
+  const { id: pid, order } = await mkProject(page, [{ title: '하나', html: P.map((t) => `<p>${t}</p>`).join('') }, { title: '둘', html: '<p>다음 장</p>' }]);
+  // 둘째 문단 처음부터 셋째 문단 끝까지 고른다
+  await run(page, `const ed = A.app.editor; let a = 0, b = 0, k = 0;
+    ed.state.doc.forEach((n, o) => { k++; if (k === 2) a = o + 1; if (k === 3) b = o + 1 + n.content.size; });
+    ed.commands.setTextSelection({ from: a, to: b });`);
+  // 원고에서 오른쪽 단추 메뉴로
+  const box = await page.evaluate(() => { const r = document.querySelectorAll('.ProseMirror p')[1].getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; });
+  await page.mouse.click(box.x, box.y, { button: 'right' });
+  await page.click('.ctx-menu [data-c=extract], [data-c=extract]');
+  await page.waitForSelector('#dlg[open] .ex-opts');
+  const dlg = await page.evaluate(() => ({ checked: document.querySelector('#dlg input[name=what]:checked').value, text: document.querySelector('#dlg .ex-opts').textContent.replace(/\s+/g, ' ') }));
+  assert(dlg.checked === 'sel' && /고른 부분/.test(dlg.text) && dlg.text.includes('둘째 문단은'), '창: ' + JSON.stringify(dlg));
+  await page.fill('#dlg input[name=title]', '떼어 낸 장');
+  await pressDialog(page, 'ok');
+  await page.waitForFunction(() => /떼어 냈어요/.test(document.querySelector('#toast').textContent));
+  let r = await run(page, `await A.saveNow(); const p = await S.getProject(arg);
+    const chs = await Promise.all(p.order.map((id) => S.getChapter(id)));
+    await new Promise((r) => setTimeout(r, 300));
+    return { titles: chs.map((c) => c.title), htmls: chs.map((c) => c.html), cur: A.app.cur, cut: A.app.todayRec?.cut || 0, del: A.app.todayRec?.del || 0, net: A.netToday() };`, pid);
+  assert(r.titles.join() === '하나,떼어 낸 장,둘', '순서: ' + r.titles);
+  assert(r.htmls[0] === `<p>${P[0]}</p><p>${P[3]}</p><p>${P[4]}</p>`, '원래 장: ' + r.htmls[0]);
+  assert(r.htmls[1] === `<p>${P[1]}</p><p>${P[2]}</p>`, '새 장: ' + r.htmls[1]);
+  assert(r.cur === order[0], '원래 장에 그대로 있다');
+  assert(r.del === 0 && r.cut > 0, '지운 글자로 세지 않음: ' + JSON.stringify({ del: r.del, cut: r.cut }));
+  assert(r.net.plus === 0 && r.net.minus === 0, '전날 대비도 그대로(옮겼을 뿐): ' + JSON.stringify(r.net));
+  const snaps = await run(page, `return (await S.snapshotsOf(arg)).map((s) => s.label);`, order[0]);
+  assert(snaps.includes('새 장으로 떼어 내기 전'), '버전 기록: ' + snaps);
+  assert((await page.$$eval('#chapterList li', (els) => els.length)) === 3, '장 목록에 보임');
+  // 되돌리기
+  await page.click('#toast button');
+  await page.waitForFunction(() => /되돌렸어요/.test(document.querySelector('#toast').textContent));
+  r = await run(page, `await A.saveNow(); const p = await S.getProject(arg);
+    const chs = await Promise.all(p.order.map((id) => S.getChapter(id)));
+    await new Promise((r) => setTimeout(r, 300));
+    return { titles: chs.map((c) => c.title), html: chs[0].html, n: A.app.chapters.size, net: A.netToday() };`, pid);
+  assert(r.titles.join() === '하나,둘' && r.n === 2, '되돌린 뒤 장: ' + r.titles);
+  assert(r.net.plus === 0 && r.net.minus === 0, '되돌린 뒤 전날 대비: ' + JSON.stringify(r.net));
+  assert(r.html === P.map((t) => `<p>${t}</p>`).join(''), '되돌린 원고: ' + r.html);
+  await ctx.close();
+});
+
+await test('새 장으로 떼어 내기: 문단 가운데 커서부터 장 끝까지를 작품 맨 끝에 복사(이 장은 그대로)하고 새 장을 열며, 커서 앞도 고를 수 있다', async () => {
+  const { ctx, page } = await boot();
+  const { id: pid } = await mkProject(page, [{ title: '하나', html: '<p>앞부분이다. 뒷부분이다.</p><p>끝 문단.</p>' }, { title: '둘', html: '<p>둘</p>' }]);
+  await run(page, `const ed = A.app.editor; const t = '앞부분이다. '; ed.commands.setTextSelection(1 + t.length);`);
+  await page.evaluate(() => { (async () => (await import('/src/tools.js')).extractToChapter())(); });
+  await page.waitForSelector('#dlg[open] .ex-opts');
+  const st = await page.evaluate(() => ({ checked: document.querySelector('#dlg input[name=what]:checked').value, selOff: document.querySelector('#dlg input[value=sel]').disabled, before: document.querySelector('#dlg input[value=before]').disabled }));
+  assert(st.checked === 'after' && st.selOff && !st.before, '고른 글 없으면 커서 뒤: ' + JSON.stringify(st));
+  await page.selectOption('#dlg select[name=where]', 'end');
+  await page.check('#dlg input[name=keep]');
+  await page.check('#dlg input[name=open]');
+  await pressDialog(page, 'ok');
+  await page.waitForFunction(() => /만들었어요/.test(document.querySelector('#toast').textContent));
+  const r = await run(page, `await A.saveNow(); const p = await S.getProject(arg);
+    const chs = await Promise.all(p.order.map((id) => S.getChapter(id)));
+    return { titles: chs.map((c) => c.title), htmls: chs.map((c) => c.html), cur: A.app.chapters.get(A.app.cur).title };`, pid);
+  assert(r.titles.join() === '하나,둘,하나 (나눔)', '맨 끝: ' + r.titles);
+  assert(r.htmls[0] === '<p>앞부분이다. 뒷부분이다.</p><p>끝 문단.</p>', '복사면 원래 장 그대로: ' + r.htmls[0]);
+  assert(r.htmls[2] === '<p>뒷부분이다.</p><p>끝 문단.</p>', '새 장: ' + r.htmls[2]);
+  assert(r.cur === '하나 (나눔)', '새 장을 열었다: ' + r.cur);
+  // 다음에 열면 고른 자리·복사가 그대로, 커서 앞 고르기
+  await run(page, `await A.openChapter(A.app.project.order[0]); A.app.editor.commands.setTextSelection(A.app.editor.state.doc.content.size - 1);`);
+  await page.evaluate(() => { (async () => (await import('/src/tools.js')).extractToChapter('before'))(); });
+  await page.waitForSelector('#dlg[open] .ex-opts');
+  const st2 = await page.evaluate(() => ({ checked: document.querySelector('#dlg input[name=what]:checked').value, where: document.querySelector('#dlg select[name=where]').value, keep: document.querySelector('#dlg input[name=keep]').checked, prev: document.querySelector('#dlg input[value=before]').closest('label').textContent.replace(/\s+/g, ' ') }));
+  assert(st2.checked === 'before' && st2.where === 'end' && st2.keep && /앞부분이다/.test(st2.prev), '다시 열기: ' + JSON.stringify(st2));
+  await pressDialog(page, 'close');
   await ctx.close();
 });
 

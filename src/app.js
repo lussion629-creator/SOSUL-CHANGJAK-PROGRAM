@@ -400,6 +400,44 @@ async function updateNet(rec, chId, oldParas, newParas) {
     rec.net[chId] = netAmounts(base ? base.split('\n') : [], cur.split('\n'));
   } catch { /* 계산 실패는 건너뜀 */ }
 }
+// 장의 일부를 다른 장으로 옮겼을 때(새 장으로 떼어 내기): '전날 대비'에서 옮긴 글을 지운 글·새 글로 세지 않게
+// 옮긴 문단 가운데 원래 장의 기준 글(오늘 고치기 전 글)에 있던 것은 기준 글째로 새 장에 옮긴다. 되돌릴 때 쓸 값을 돌려준다
+const parasOf = (id) => (id === app.cur ? docParagraphs(app.editor.state.doc).map((p) => p.text) : htmlParagraphs(app.chapters.get(id)?.html || ''));
+export function moveDailyBase(fromId, toId, paras) {
+  return inDaily(async () => {
+    const rec = await dailyRec();
+    rec.base ??= {}; rec.net ??= {};
+    if (rec.base[fromId] === undefined) return null;
+    const undo = { fromId, toId, base: rec.base[fromId], hadTo: rec.base[toId] !== undefined };
+    const base = rec.base[fromId] ? rec.base[fromId].split('\n') : [];
+    const moved = [];
+    for (const p of paras) {
+      const k = p.trim() ? base.indexOf(p) : -1;
+      if (k >= 0) { base.splice(k, 1); moved.push(p); }
+    }
+    rec.base[fromId] = base.join('\n');
+    if (!undo.hadTo) rec.base[toId] = moved.join('\n');
+    await updateNet(rec, fromId, null, parasOf(fromId));
+    await updateNet(rec, toId, null, parasOf(toId));
+    await S.putDaily(rec);
+    app.todayRec = rec;
+    renderGoal();
+    return undo;
+  }).catch(() => null);
+}
+export function restoreDailyBase(u) {
+  if (!u) return Promise.resolve();
+  return inDaily(async () => {
+    const rec = await dailyRec();
+    rec.base ??= {}; rec.net ??= {};
+    rec.base[u.fromId] = u.base;
+    if (!u.hadTo) { delete rec.base[u.toId]; delete rec.net[u.toId]; }
+    if (app.chapters.has(u.fromId)) await updateNet(rec, u.fromId, null, parasOf(u.fromId));
+    await S.putDaily(rec);
+    app.todayRec = rec;
+    renderGoal();
+  }).catch(() => {});
+}
 // 기준 글은 오늘 기록에만 둔다 (지난 기록에서는 지워 백업·동기화를 가볍게)
 async function dropOldBases() {
   try {
@@ -621,7 +659,7 @@ export async function chapterMenu(id) {
       <button class="proj" value="up"><div class="info"><b>위로 옮기기</b></div></button>
       <button class="proj" value="down"><div class="info"><b>아래로 옮기기</b></div></button>
       <button class="proj" value="merge"><div class="info"><b>다음 장과 합치기</b></div></button>
-      ${id === app.cur ? '<button class="proj" value="split"><div class="info"><b>커서 자리에서 장 나누기</b><small>커서가 있는 문단부터 새 장으로</small></div></button>' : ''}
+      ${id === app.cur ? '<button class="proj" value="split"><div class="info"><b>새 장으로 떼어 내기</b><small>고른 부분, 또는 커서 앞이나 뒤를 새 장으로</small></div></button>' : ''}
       <button class="proj" value="delete"><div class="info"><b style="color:var(--del)">삭제</b><small>이 장과 버전 기록을 지웁니다</small></div></button>
     </div>`,
     buttons: [],
@@ -631,8 +669,8 @@ export async function chapterMenu(id) {
     const t = await promptDlg('장 이름 바꾸기', '장 제목', c.title);
     if (t) { c.title = t; await S.putChapter(c); if (id === app.cur) $('#chapterTitle').value = t; }
   } else if (r.value === 'split') {
-    const { splitChapterAtCursor } = await import('./tools.js');
-    await splitChapterAtCursor();
+    const { extractToChapter } = await import('./tools.js');
+    await extractToChapter();
   } else if (r.value === 'dup') {
     if (id === app.cur) await saveNow();
     await addChapter(c.title + ' (사본)', c.html, id);

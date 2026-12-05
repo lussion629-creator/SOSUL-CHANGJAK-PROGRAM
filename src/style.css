@@ -1142,3 +1142,15 @@ body.focus.syn-open .paper-scroll { margin: 0; }
 .dev-code { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: start; }
 .dev-code textarea { font: 12px/1.4 ui-monospace, monospace; word-break: break-all; width: 100%; min-width: 0; }
 .dev-code .hint { grid-column: 1 / -1; }
+
+/* 새 장으로 떼어 내기 */
+.ex-opts { display: grid; gap: 8px; }
+.ex-opt { display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; background: var(--paper); }
+.ex-opt:hover { border-color: var(--accent); }
+.ex-opt:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.ex-opt.off { cursor: default; opacity: .55; }
+.ex-opt.off:hover { border-color: var(--line); }
+.ex-opt input { margin-top: 3px; accent-color: var(--accent); }
+.ex-tx { display: grid; gap: 3px; min-width: 0; }
+.ex-tx small { color: var(--ink2); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.ex-checks { display: grid; gap: 6px; align-content: end; font-size: 13.5px; }

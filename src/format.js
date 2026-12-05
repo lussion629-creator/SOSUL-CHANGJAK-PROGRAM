@@ -471,6 +471,7 @@ export function bindContextMenu() {
       ${sel ? `<button data-c="memo"><span>자료실에 메모로 남기기</span></button>` : ''}
       <hr>
       <button data-c="scene"><span>장면 전환 넣기 (* * *)</span></button>
+      <button data-c="extract"><span>${sel ? '고른 부분을' : '여기서부터'} 새 장으로 떼어 내기…</span><small>${kb('split')}</small></button>
       ${sel ? `<p class="ctx-count">고른 글자 ${sel.replace(/\s/g, '').length.toLocaleString()}자 (공백 포함 ${sel.length.toLocaleString()}자)</p>` : ''}`;
     menu.dataset.word = word;
     menu.classList.add('open');
@@ -500,6 +501,7 @@ export function bindContextMenu() {
     else if (c === 'a-open') { const { editAnno } = await import('./annotate.js'); editAnno(menu.dataset.anno); }
     else if (c === 'lsNarrow' || c === 'lsWide') stepSpacing(c === 'lsWide' ? 1 : -1);
     else if (c === 'scene') runCommand(ed(), 'scene');
+    else if (c === 'extract') { const { extractToChapter } = await import('./tools.js'); extractToChapter(sel.trim() ? 'sel' : 'after'); }
     else if (c === 'th') import('./thesaurus.js').then((m) => m.lookupThesaurus());
     else if (c === 'us') import('./thesaurus.js').then((m) => m.lookupUsage());
     else if (c === 'dict') window.open(`https://stdict.korean.go.kr/search/searchResult.do?searchKeyword=${encodeURIComponent(menu.dataset.word)}`, '_blank', 'noopener');

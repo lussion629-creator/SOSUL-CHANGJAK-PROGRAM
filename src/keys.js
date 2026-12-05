@@ -53,7 +53,7 @@ export const COMMANDS = [
   { id: 'zoomOut', label: '원고 축소 (Ctrl+휠 아래로)', key: 'Ctrl+-', group: '보기' },
   { id: 'zoomReset', label: '원고 배율 처음대로', key: 'Ctrl+0', group: '보기' },
   { id: 'addChapter', label: '새 장', key: '', group: '장' },
-  { id: 'split', label: '커서 자리에서 장 나누기', key: '', group: '장' },
+  { id: 'split', label: '새 장으로 떼어 내기 (고른 부분·커서 앞뒤)', key: 'Ctrl+Alt+Enter', group: '장' },
   { id: 'prevChapter', label: '앞 장으로', key: 'Ctrl+Alt+ArrowUp', group: '장' },
   { id: 'nextChapter', label: '다음 장으로', key: 'Ctrl+Alt+ArrowDown', group: '장' },
   { id: 'readAloud', label: 'AI로 읽어 주기 (재생·멈춤)', key: 'Ctrl+Alt+R', group: '낭독' },

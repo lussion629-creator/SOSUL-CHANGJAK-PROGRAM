@@ -1,13 +1,14 @@
 // 글쓰기 도구: 원고 다듬기(문장부호·띄어쓰기 일괄 정리), 인물 등장 지도, 장 나누기, 장 목표 분량
 import * as S from './store.js';
-import { app, saveNow, openChapter, addChapter, renderBinder, saveSettings } from './app.js';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { app, saveNow, openChapter, renderBinder, saveSettings, moveDailyBase, restoreDailyBase, htmlParagraphs } from './app.js';
+import { Plugin, PluginKey, Selection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 export { chapterGoalHtml } from './goal.js';
 import { DOMSerializer } from '@tiptap/pm/model';
-import { parseHtml } from './sanitize.js';
+import { closeHistory } from '@tiptap/pm/history';
+import { parseHtml, sanitizeHtml } from './sanitize.js';
 import { htmlToText, fmt } from './stats.js';
-import { $, h, toast, dialog } from './ui.js';
+import { $, h, toast, toastAction, dialog } from './ui.js';
 
 // ---------- 원고 다듬기 ----------
 // 규칙마다 (글, 앞 글자) → 바뀐 글. 따옴표는 앞 글자를 봐서 여는/닫는 모양을 정한다
@@ -375,34 +376,161 @@ export async function showAppearances() {
   });
 }
 
-// ---------- 커서 자리에서 장 나누기 ----------
-export async function splitChapterAtCursor() {
-  const ed = app.editor;
-  let { $from } = ed.state.selection;
-  if ($from.depth < 1) return;
-  // 문단 가운데면 먼저 문단을 나눈다
-  if ($from.parentOffset > 0 && $from.parentOffset < $from.parent.content.size) { ed.commands.splitBlock(); $from = ed.state.selection.$from; }
-  const idx = $from.index(0) + ($from.parentOffset > 0 && $from.parentOffset === $from.parent.content.size ? 1 : 0);
-  const doc = ed.state.doc;
-  if (idx <= 0 || idx >= doc.childCount) { toast('장 처음이나 끝에서는 나눌 수 없어요. 나눌 문단 앞에 커서를 두세요.'); return; }
-  const c = app.chapters.get(app.cur);
-  await S.addSnapshot({ ...c, html: ed.getHTML() }, 'safety', '장 나누기 전');
-  const ser = DOMSerializer.fromSchema(ed.schema);
-  const div = document.createElement('div');
-  const frag = [];
-  doc.forEach((n, _o, i) => { if (i >= idx) frag.push(n); });
-  frag.forEach((n) => div.appendChild(ser.serializeNode(n)));
-  const rest = div.innerHTML;
-  // 지금 장에서는 뒤쪽을 지운다
-  let at = 0;
-  doc.forEach((n, o, i) => { if (i === idx) at = o; });
-  ed.view.dispatch(ed.state.tr.delete(at, doc.content.size));
-  app.dirty = true;
-  await saveNow();
-  c._count = null;
-  await addChapter(`${c.title} (나눔)`, rest, app.cur);
-  toast('커서 자리에서 장을 나눴어요. 나누기 전 상태는 버전 기록에 있어요.');
+// ---------- 장의 일부를 새 장으로 떼어 내기 ----------
+// 고른 부분, 커서부터 장 끝까지, 장 처음부터 커서까지 가운데 하나를 새 장으로 옮기거나(원래 장에서 빼기) 베껴 둔다.
+// 문단 처음·끝에 걸친 경계는 문단 경계로 맞춰, 원래 장에 빈 문단이 남거나 새 장이 빈 문단으로 시작하지 않게 한다.
+const nsp = (t) => (t || '').replace(/\s/g, '').length;
+function rangeOf(doc, sel, what) {
+  let from = what === 'before' ? 0 : sel.from;
+  let to = what === 'after' ? doc.content.size : what === 'before' ? sel.from : sel.to;
+  if (from > 0) {
+    const $a = doc.resolve(from);
+    if ($a.parent.isTextblock && $a.parentOffset === 0) from = $a.before();
+  }
+  if (to < doc.content.size) {
+    const $b = doc.resolve(to);
+    if ($b.parent.isTextblock && $b.parentOffset === $b.parent.content.size && $b.parent.content.size) to = $b.after();
+    else if ($b.parent.isTextblock && $b.parentOffset === 0 && to > from + 1) to = $b.before(); // 다음 문단 첫머리까지 고른 경우
+  }
+  return { from: Math.max(0, from), to: Math.min(doc.content.size, Math.max(from, to)) };
 }
+function sliceHtml(schema, slice) {
+  const div = document.createElement('div');
+  div.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(slice.content));
+  const empty = (el) => el && /^(P|H[1-6])$/.test(el.tagName) && !el.textContent.trim() && !el.querySelector('img');
+  while (empty(div.firstElementChild)) div.firstElementChild.remove();
+  while (empty(div.lastElementChild)) div.lastElementChild.remove();
+  return div.innerHTML;
+}
+const clip = (t, n) => (t.length > n ? t.slice(0, n) + '…' : t);
+
+export async function extractToChapter(pick) {
+  const ed = app.editor;
+  if (!ed || !app.cur || !app.project) return;
+  const c = app.chapters.get(app.cur);
+  const sel = ed.state.selection;
+  const doc0 = ed.state.doc;
+  const has = !sel.empty && nsp(doc0.textBetween(sel.from, sel.to, '\n', '')) > 0;
+  const avail = { sel: has, after: nsp(doc0.textBetween(sel.from, doc0.content.size, '\n', '')) > 0, before: nsp(doc0.textBetween(0, sel.from, '\n', '')) > 0 };
+  let what = pick && avail[pick] ? pick : has ? 'sel' : avail.after ? 'after' : 'before';
+  const info = (k) => {
+    const { from, to } = rangeOf(doc0, sel, k);
+    const t = doc0.textBetween(from, to, '\n', '').trim();
+    const first = t.split('\n')[0], last = t.split('\n').pop();
+    const end = last.length > 30 ? '…' + last.slice(-30).replace(/^\S{1,8}\s/, '') : last; // 낱말 가운데서 자르지 않게
+    return { n: nsp(t), head: clip(first, 40), tail: t.includes('\n') || t.length > 40 ? end : '' };
+  };
+  const OPTS = [
+    ['sel', '고른 부분'],
+    ['after', '커서부터 이 장 끝까지'],
+    ['before', '이 장 처음부터 커서까지'],
+  ];
+  const opt = (k, label) => {
+    const x = avail[k] ? info(k) : null;
+    return `<label class="ex-opt${x ? '' : ' off'}"><input type="radio" name="what" value="${k}" ${k === what ? 'checked' : ''} ${x ? '' : 'disabled'}>
+      <span class="ex-tx"><b>${label}</b>${x ? `<small>${x.n.toLocaleString()}자 · “${h(x.head)}”${x.tail ? ` … “${h(x.tail)}”` : ''}</small>` : `<small>${k === 'sel' ? '원고에서 떼어 낼 글을 먼저 고르세요' : '여기에는 글이 없어요'}</small>`}</span></label>`;
+  };
+  const ex = app.settings.extract || {};
+  const r = await dialog({
+    title: '새 장으로 떼어 내기',
+    body: `<div class="ex-opts" role="radiogroup" aria-label="떼어 낼 곳">${OPTS.map(([k, l]) => opt(k, l)).join('')}</div>
+      <label class="field"><span>새 장 제목</span><input name="title" value="${h(`${c.title} (나눔)`)}" maxlength="200"></label>
+      <div class="row2">
+        <label class="field"><span>새 장 자리</span><select name="where">
+          <option value="after" ${ex.where !== 'before' && ex.where !== 'end' ? 'selected' : ''}>이 장 바로 뒤</option>
+          <option value="before" ${ex.where === 'before' ? 'selected' : ''}>이 장 바로 앞</option>
+          <option value="end" ${ex.where === 'end' ? 'selected' : ''}>작품 맨 끝</option></select></label>
+        <div class="ex-checks">
+          <label class="check"><input type="checkbox" name="keep" ${ex.keep ? 'checked' : ''}> 이 장에도 그대로 남기기 (복사)</label>
+          <label class="check"><input type="checkbox" name="open" ${ex.open ? 'checked' : ''}> 다 하고 새 장 열기</label>
+        </div>
+      </div>
+      <p class="hint" style="margin:0">떼어 내기 전 이 장 원고는 버전 기록에 남아요.</p>`,
+    buttons: [{ label: '취소', value: 'close' }, { label: '새 장 만들기', value: 'ok', primary: true }],
+    onOpen: (f) => { f.title.focus(); f.title.select(); },
+  });
+  if (r.value !== 'ok') return;
+  const f = r.form;
+  what = f.what.value || what;
+  const keep = f.keep.checked, openNew = f.open.checked, where = f.where.value;
+  const title = f.title.value.trim() || `${c.title} (나눔)`;
+  app.settings.extract = { where, keep, open: openNew };
+  saveSettings();
+  // 대화상자를 연 사이 원고가 바뀌었으면 (다른 기기 동기화 등) 그대로 하지 않는다
+  if (app.editor.state.doc !== doc0 || !app.chapters.has(c.id) || app.cur !== c.id) { toast('그 사이 원고가 바뀌어서 떼어 내지 않았어요. 다시 해 주세요.'); return; }
+  const { from, to } = rangeOf(doc0, sel, what);
+  const slice = doc0.slice(from, to);
+  const html = sliceHtml(ed.schema, slice);
+  const moved = doc0.textBetween(from, to, '\n', '');
+  if (!nsp(moved) || !html) { toast('떼어 낼 글이 없어요.'); return; }
+  try {
+    if (!keep) {
+      await S.addSnapshot({ ...c, html: ed.getHTML() }, 'safety', '새 장으로 떼어 내기 전');
+      const whole = from === 0 && to === doc0.content.size;
+      const tr = ed.state.tr;
+      if (whole) tr.replaceWith(0, doc0.content.size, ed.schema.nodes.paragraph.create());
+      else tr.delete(from, to);
+      tr.setSelection(Selection.near(tr.doc.resolve(Math.min(from, tr.doc.content.size))));
+      ed.view.dispatch(closeHistory(tr).scrollIntoView());
+      ed.view.dispatch(closeHistory(ed.state.tr)); // 이어 쓰는 글과 실행 취소가 섞이지 않게
+      app.cutPending = (app.cutPending || 0) + nsp(moved); // 지운 글자가 아니라 옮긴 글자
+      app.dirty = true;
+      c._count = null;
+    }
+    if (!(await saveNow())) throw new Error('지금 장을 저장하지 못했어요.');
+    const nc = S.newChapter(app.project.id, title, sanitizeHtml(html));
+    await S.putChapter(nc);
+    app.chapters.set(nc.id, nc);
+    const order = app.project.order;
+    const i = order.indexOf(c.id);
+    order.splice(where === 'before' ? Math.max(0, i) : where === 'end' || i < 0 ? order.length : i + 1, 0, nc.id);
+    await S.putProject(app.project);
+    renderBinder();
+    const daily = keep ? null : await moveDailyBase(c.id, nc.id, htmlParagraphs(nc.html));
+    const st = { origId: c.id, newId: nc.id, newHtml: nc.html, before: doc0, after: keep ? null : app.editor.state.doc, n: nsp(moved), keep, daily };
+    if (openNew) await openChapter(nc.id);
+    toastAction(`${what === 'sel' ? '고른 부분' : what === 'after' ? '커서 뒤' : '커서 앞'} ${nsp(moved).toLocaleString()}자로 “${title}” 장을 ${keep ? '만들었어요' : '떼어 냈어요'}.`, '되돌리기', () => undoExtract(st), 12000);
+    return nc;
+  } catch (e) {
+    console.error(e);
+    toast('새 장을 만들지 못했어요: ' + e.message, 6000);
+    return null;
+  }
+}
+
+// 방금 떼어 낸 것 되돌리기: 원래 장에 글을 돌려놓고 새 장을 없앤다 (새 장을 고쳤으면 휴지통으로)
+async function undoExtract(st) {
+  if (!st.keep) {
+    if (app.cur !== st.origId && !(await openChapter(st.origId))) return;
+    if (app.editor.state.doc !== st.after) { toast('그 사이 원래 장을 고쳐서 되돌리지 않았어요. 버전 기록에 떼어 내기 전 원고가 있어요.', 6000); return; }
+    const ed = app.editor;
+    const tr = ed.state.tr.replaceWith(0, ed.state.doc.content.size, st.before.content);
+    ed.view.dispatch(closeHistory(tr).scrollIntoView());
+    app.pastePending = (app.pastePending || 0) + st.n; // 다시 쓴 글자가 아니라 되돌린 글자
+    app.dirty = true;
+    const c = app.chapters.get(st.origId);
+    if (c) c._count = null;
+    await saveNow();
+    await restoreDailyBase(st.daily);
+  }
+  const nc = app.chapters.get(st.newId);
+  if (nc) {
+    const order = app.project.order;
+    const i = order.indexOf(st.newId);
+    if (app.cur === st.newId) await openChapter(st.origId);
+    if (nc.html === st.newHtml && !app.unsaved.has(st.newId)) await S.deleteChapter(st.newId);
+    else await S.trashChapter(nc, { projectTitle: app.project.title, index: i });
+    app.chapters.delete(st.newId);
+    app.states.delete(st.newId);
+    if (i >= 0) order.splice(i, 1);
+    await S.putProject(app.project);
+  }
+  renderBinder();
+  toast('떼어 내기 전으로 되돌렸어요.');
+}
+
+// 예전 이름 (명령 'split'): 고른 글이 있으면 고른 부분, 없으면 커서부터 장 끝까지를 먼저 골라 둔다
+export const splitChapterAtCursor = () => extractToChapter();
 
 // ---------- 장 목표 분량 ----------
 export function bindChapterGoal() {

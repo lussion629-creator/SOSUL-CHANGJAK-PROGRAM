@@ -256,23 +256,27 @@ function buildPrintArea(book, opt) {
   const [odd, even] = first % 2 ? [':right', ':left'] : [':left', ':right'];
   // 쪽 번호: 쪽 보기처럼 종이 아래에서 아래쪽 여백(mb)만큼 올라온 자리
   const pb = Math.max(0, Math.min(L.mb, bottom - mm(L.size)));
-  const numRule = (box, align) => `@${box} { content: counter(page); font-family: ${t.fontFamily}; font-size: ${L.size}pt; line-height: 1; color: #444; vertical-align: bottom; text-align: ${align}; padding-bottom: ${pb}mm; }`;
+  // 크롬은 쪽의 본문 칸(여백 안쪽) 밖으로 나간 잉크를 잘라 낸다. 자간을 좁히고 양쪽 맞춤을 하면 줄 끝 글자가 칸 밖으로 조금 나가
+  // ‘그제야’의 ‘야’, 마침표 같은 끝 글자가 잘렸다. 칸을 좌우로 G mm씩 넓히고 원고에 같은 만큼 안쪽 여백을 주어
+  // 줄 바꿈·글자 자리는 그대로 두고, 넘친 잉크만 보이게 한다 (쪽 번호도 같은 만큼 안으로 당긴다)
+  const G = Math.max(0, Math.min(3, L.ml, L.mr));
+  const numRule = (box, align) => `@${box} { content: counter(page); font-family: ${t.fontFamily}; font-size: ${L.size}pt; line-height: 1; color: #444; vertical-align: bottom; text-align: ${align}; padding-bottom: ${pb}mm;${align === 'right' ? ` padding-right: ${G}mm;` : align === 'left' ? ` padding-left: ${G}mm;` : ''} }`;
   const side = { center: ['bottom-center', 'center'], right: ['bottom-right', 'right'], left: ['bottom-left', 'left'] }[L.num];
   const pageNum = L.num === 'none' ? '' : L.num === 'outside'
     ? `@page ${odd} { ${numRule('bottom-right', 'right')} } @page ${even} { ${numRule('bottom-left', 'left')} }`
     : side ? `@page { ${numRule(...side)} }` : '';
-  const lr = L.mirror ? `@page ${even} { margin-left: ${L.mr}mm; margin-right: ${L.ml}mm; }` : '';
   const f = (x) => Math.round(x * 100) / 100;
+  const lr = L.mirror ? `@page ${even} { margin-left: ${f(L.mr - G)}mm; margin-right: ${f(L.ml - G)}mm; }` : '';
   area.innerHTML = `<style>
     @media print {
       /* 어두운 화면이어도 종이는 흰색: color-scheme이 dark면 크롬이 쪽 여백을 검게 칠한다 */
       :root, html { color-scheme: light !important; }
       html, body { background: #fff !important; height: auto !important; min-height: 0 !important; overflow: visible !important; }
       /* 쪽 여백도 흰 종이로: 칠하지 않으면 데스크톱 앱은 창 바탕색(베이지·검정)으로 칠하고, 줄 끝에서 여백으로 조금 나간 글자를 덮는다 */
-      @page { size: ${L.w}mm ${L.h}mm; margin: ${f(top)}mm ${L.mr}mm ${f(bottom)}mm ${L.ml}mm; background: #fff; }
+      @page { size: ${L.w}mm ${L.h}mm; margin: ${f(top)}mm ${f(L.mr - G)}mm ${f(bottom)}mm ${f(L.ml - G)}mm; background: #fff; }
       ${lr} ${pageNum}
       ${first > 1 ? `@page :first { counter-increment: page ${first}; }` : ''}
-      #printArea { color: #000; }
+      #printArea { color: #000; padding: 0 ${G}mm; }
       #printArea .prose { color: #000; font-family: ${t.fontFamily}; font-size: ${L.size}pt; line-height: ${t.lineHeight}; letter-spacing: ${t.letterSpacing}; text-align: ${t.textAlign}; word-break: ${t.wordBreak};
         white-space: pre-wrap; overflow-wrap: break-word; font-variant-ligatures: none; font-feature-settings: "liga" 0; orphans: 1; widows: 1; }
       #printArea .prose p { text-indent: ${L.indent}em; margin: 0 0 ${L.paraAfter}pt; orphans: 1; widows: 1; }
